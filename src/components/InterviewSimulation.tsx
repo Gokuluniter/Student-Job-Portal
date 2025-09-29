@@ -1,6 +1,5 @@
-import React, { useState, useEffect } from 'react';
-import { Mic, MicOff, Video, VideoOff, MessageCircle, ChevronRight, Star, Clock } from 'lucide-react';
-import { InterviewQuestion } from '../types';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { Mic, Video, VideoOff, MessageCircle, ChevronRight, Star, Clock, Mail } from 'lucide-react';
 import { getDepartmentQuestions } from '../data/departmentQuestions';
 
 interface InterviewSimulationProps {
@@ -19,25 +18,15 @@ const InterviewSimulation: React.FC<InterviewSimulationProps> = ({
   const [currentQuestionIndex, setCurrentQuestionIndex] = useState(0);
   const [answers, setAnswers] = useState<string[]>([]);
   const [currentAnswer, setCurrentAnswer] = useState('');
-  const [isRecording, setIsRecording] = useState(false);
   const [videoEnabled, setVideoEnabled] = useState(false);
   const [cameraPermission, setCameraPermission] = useState<'granted' | 'denied' | 'pending'>('pending');
   const [timeLeft, setTimeLeft] = useState(120); // 2 minutes per question
   const [stage, setStage] = useState<'intro' | 'interview' | 'complete'>('intro');
+  const [cameraStream, setCameraStream] = useState<MediaStream | null>(null);
+  const videoRef = useRef<HTMLVideoElement>(null);
 
   const interviewQuestions = getDepartmentQuestions(department);
   const currentQuestion = interviewQuestions[currentQuestionIndex];
-
-  useEffect(() => {
-    if (stage === 'interview' && timeLeft > 0) {
-      const timer = setInterval(() => {
-        setTimeLeft(prev => prev - 1);
-      }, 1000);
-      return () => clearInterval(timer);
-    } else if (timeLeft === 0 && stage === 'interview') {
-      handleNextQuestion();
-    }
-  }, [timeLeft, stage]);
 
   const formatTime = (seconds: number) => {
     const mins = Math.floor(seconds / 60);
@@ -45,7 +34,7 @@ const InterviewSimulation: React.FC<InterviewSimulationProps> = ({
     return `${mins}:${secs.toString().padStart(2, '0')}`;
   };
 
-  const handleNextQuestion = () => {
+  const handleNextQuestion = useCallback(() => {
     const newAnswers = [...answers, currentAnswer];
     setAnswers(newAnswers);
     setCurrentAnswer('');
@@ -76,21 +65,70 @@ const InterviewSimulation: React.FC<InterviewSimulationProps> = ({
       // Call onComplete immediately to ensure proper flow
       onComplete(Math.round(avgScore));
     }
-  };
+  }, [answers, currentAnswer, currentQuestionIndex, interviewQuestions, onComplete]);
+
+  useEffect(() => {
+    if (stage === 'interview' && timeLeft > 0) {
+      const timer = setInterval(() => {
+        setTimeLeft(prev => prev - 1);
+      }, 1000);
+      return () => clearInterval(timer);
+    } else if (timeLeft === 0 && stage === 'interview') {
+      handleNextQuestion();
+    }
+  }, [timeLeft, stage, handleNextQuestion]);
+
+  // Handle video stream setup
+  useEffect(() => {
+    if (cameraStream && videoRef.current) {
+      videoRef.current.srcObject = cameraStream;
+    }
+  }, [cameraStream]);
+
+  // Cleanup camera stream on component unmount
+  useEffect(() => {
+    return () => {
+      if (cameraStream) {
+        cameraStream.getTracks().forEach(track => track.stop());
+      }
+    };
+  }, [cameraStream]);
 
   const requestCameraAccess = async () => {
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ 
-        video: true, 
+        video: { 
+          width: { ideal: 640 },
+          height: { ideal: 480 }
+        }, 
         audio: true 
       });
       setCameraPermission('granted');
       setVideoEnabled(true);
-      // Stop the stream immediately as we just needed permission
-      stream.getTracks().forEach(track => track.stop());
+      setCameraStream(stream);
+      
+      // Set the video source when the video element is available
+      if (videoRef.current) {
+        videoRef.current.srcObject = stream;
+      }
     } catch (error) {
       console.error('Camera access denied:', error);
       setCameraPermission('denied');
+      setVideoEnabled(false);
+      setCameraStream(null);
+      
+      // Show user-friendly error message
+      if (error instanceof Error) {
+        if (error.name === 'NotAllowedError') {
+          alert('Camera access was denied. Please allow camera access in your browser settings to use this feature.');
+        } else if (error.name === 'NotFoundError') {
+          alert('No camera found. Please connect a camera to use this feature.');
+        } else if (error.name === 'NotReadableError') {
+          alert('Camera is already in use by another application. Please close other applications using the camera.');
+        } else {
+          alert('Failed to access camera. Please check your camera settings and try again.');
+        }
+      }
     }
   };
 
@@ -99,6 +137,50 @@ const InterviewSimulation: React.FC<InterviewSimulationProps> = ({
       requestCameraAccess();
     } else {
       setStage('interview');
+    }
+  };
+
+  const toggleCamera = async () => {
+    if (videoEnabled && cameraStream) {
+      // Stop the camera
+      cameraStream.getTracks().forEach(track => track.stop());
+      setCameraStream(null);
+      setVideoEnabled(false);
+    } else {
+      // Start the camera
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ 
+          video: { 
+            width: { ideal: 640 },
+            height: { ideal: 480 }
+          }, 
+          audio: true 
+        });
+        setCameraStream(stream);
+        setVideoEnabled(true);
+        setCameraPermission('granted');
+        
+        if (videoRef.current) {
+          videoRef.current.srcObject = stream;
+        }
+      } catch (error) {
+        console.error('Failed to start camera:', error);
+        setVideoEnabled(false);
+        setCameraStream(null);
+        
+        // Show user-friendly error message
+        if (error instanceof Error) {
+          if (error.name === 'NotAllowedError') {
+            alert('Camera access was denied. Please allow camera access in your browser settings.');
+          } else if (error.name === 'NotFoundError') {
+            alert('No camera found. Please connect a camera to use this feature.');
+          } else if (error.name === 'NotReadableError') {
+            alert('Camera is already in use by another application. Please close other applications using the camera.');
+          } else {
+            alert('Failed to start camera. Please check your camera settings and try again.');
+          }
+        }
+      }
     }
   };
 
@@ -303,20 +385,61 @@ const InterviewSimulation: React.FC<InterviewSimulationProps> = ({
           </div>
           
           <div className="bg-gray-800 rounded-xl p-6">
-            <div className="aspect-video bg-gray-700 rounded-lg flex items-center justify-center mb-4">
-              <div className="text-center">
+            <div className="aspect-video bg-gray-700 rounded-lg overflow-hidden mb-4 relative">
+              {videoEnabled && cameraStream ? (
+                <video
+                  ref={videoRef}
+                  autoPlay
+                  playsInline
+                  muted
+                  className="w-full h-full object-cover"
+                />
+              ) : (
+                <div className="w-full h-full flex items-center justify-center">
+                  <div className="text-center">
+                    {videoEnabled ? (
+                      <>
+                        <Video className="w-12 h-12 mx-auto mb-2 text-green-500" />
+                        <p className="text-green-500">Your Camera</p>
+                      </>
+                    ) : (
+                      <>
+                        <VideoOff className="w-12 h-12 mx-auto mb-2 text-red-500" />
+                        <p className="text-red-500">Camera Off</p>
+                      </>
+                    )}
+                  </div>
+                </div>
+              )}
+              {/* Camera status indicator */}
+              <div className="absolute top-2 right-2">
+                <div className={`w-3 h-3 rounded-full ${
+                  videoEnabled ? 'bg-green-500' : 'bg-red-500'
+                }`}></div>
+              </div>
+            </div>
+            <div className="flex items-center justify-center space-x-4">
+              <span className="text-sm text-gray-400">Your Camera Feed</span>
+              <button
+                onClick={toggleCamera}
+                className={`px-3 py-1 rounded-lg text-sm font-medium transition-colors ${
+                  videoEnabled 
+                    ? 'bg-red-600 hover:bg-red-700 text-white' 
+                    : 'bg-green-600 hover:bg-green-700 text-white'
+                }`}
+              >
                 {videoEnabled ? (
                   <>
-                    <Video className="w-12 h-12 mx-auto mb-2 text-green-500" />
-                    <p className="text-green-500">Your Camera</p>
+                    <VideoOff className="w-4 h-4 inline mr-1" />
+                    Turn Off
                   </>
                 ) : (
                   <>
-                    <VideoOff className="w-12 h-12 mx-auto mb-2 text-red-500" />
-                    <p className="text-red-500">Camera Off</p>
+                    <Video className="w-4 h-4 inline mr-1" />
+                    Turn On
                   </>
                 )}
-              </div>
+              </button>
             </div>
           </div>
         </div>
